@@ -52,7 +52,7 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --release --locked
-      - run: node --test test/
+      - run: npm test
         working-directory: clients/js
       - run: swift test
         working-directory: clients/swift

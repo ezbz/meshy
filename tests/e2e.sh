@@ -110,16 +110,21 @@ PY
 )
 [ "$r" = dropped ] && ok "a connection without the magic line: dropped" || bad "no magic line: $r"
 check "nothing from it in the inbox"   bash -c "! grep -rq NOMAGIC $T/a/state/inbox/"
-# slowloris: one byte every second must be cut at the 10 s deadline
-t0=$(date +%s); python3 - <<'PY'
+# slowloris: a good start (the magic line, the length of a 48-byte frame), then a byte every 0.2 s, must be cut at
+# the 3 s pre-auth deadline: not sooner (that would be another refusal) and not much later
+dt=$(python3 - <<'PY'
 import socket,time
 s=socket.create_connection(("127.0.0.1",17481))
+t0=time.monotonic()
 try:
-    for _ in range(30):
-        s.sendall(b"M"); time.sleep(1)
+    s.sendall(b"MSH1\n\x00\x30")
+    for _ in range(47):
+        s.sendall(b"M"); time.sleep(0.2)
 except OSError: pass
+print(f"{time.monotonic()-t0:.1f}")
 PY
-dt=$(( $(date +%s) - t0 )); [ $dt -le 5 ] && ok "dribbling client cut after ${dt}s (pre-auth deadline 3 s)" || bad "dribbling client held ${dt}s"
+)
+python3 -c "import sys; sys.exit(not 2.5 <= float(sys.argv[1]) <= 5)" "$dt" && ok "dribbling client cut after ${dt}s (pre-auth deadline 3 s)" || bad "dribbling client held ${dt}s"
 # 60 garbage connections: rejections are audited at most once per IP per 10 s
 before=$(grep -c '"op":"rx_rejected"' "$T/a/state/audit.jsonl")
 python3 - <<'PY'
