@@ -1,0 +1,9 @@
+target/
+*.bak
+*.tar.gz
+clients/js/node_modules/
+clients/swift/.build/
+clients/swift/.swiftpm/
+clients/android/build/
+clients/android/.gradle/
+clients/android/.kotlin/

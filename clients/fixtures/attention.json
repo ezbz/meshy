@@ -1,0 +1,88 @@
+{
+  "description": "An attention export and the open lines every SDK must read from it, newest first; and pulses.",
+  "data": "{\"id\":\"a1\",\"ts\":1800000100,\"type\":\"mesh-approval\",\"of\":\"\",\"text\":\"run a command\",\"workspace\":\"api\",\"tier\":\"interrupt\",\"key\":\"k1\",\"thread\":\"issue-7\",\"approval\":\"ap_01\",\"hash\":\"abababababababababababababababababababababababababababababababab\",\"tool\":\"Bash\",\"input\":{\"command\":\"npm test\"}}\n{\"id\":\"a2\",\"ts\":1800000200,\"type\":\"peer-down\",\"text\":\"web unreachable for 10 min\",\"tier\":\"interrupt\"}\n{\"id\":\"a3\",\"ts\":1800000300,\"type\":\"digest-note\",\"text\":\"nightly ok\",\"tier\":\"digest\",\"thread\":\"\"}\n{\"id\":\"a4\",\"ts\":1800000400,\"type\":\"noise\",\"text\":\"hidden\",\"tier\":\"silent\"}\n{\"id\":\"a5\",\"ts\":1800000050,\"type\":\"old-style\",\"text\":\"no tier: an interrupt\"}\n{\"id\":\"a6\",\"ts\":1800000500,\"type\":\"mesh-approval\",\"text\":\"bad hash: a plain line\",\"approval\":\"ap_02\",\"hash\":\"nothex\",\"tool\":\"Read\",\"input\":{\"file_path\":\"x\"}}\n{\"id\":\"a7\",\"ts\":1800000600,\"type\":\"mesh-approval\",\"text\":\"read a file\",\"approval\":\"ap_03\",\"hash\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"tool\":\"Read\",\"input\":{\"file_path\":\"src/a.rs\"}}\n{\"id\":\"r1\",\"ts\":1800000700,\"type\":\"resolved\",\"of\":\"a2\",\"text\":\"web is back\"}\n{torn line\n\n",
+  "open": [
+    {
+      "id": "a7",
+      "ts": 1800000600,
+      "type": "mesh-approval",
+      "text": "read a file",
+      "tier": "interrupt",
+      "approval": {
+        "id": "ap_03",
+        "hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "tool": "Read",
+        "call": "{\"file_path\":\"src/a.rs\"}"
+      }
+    },
+    {
+      "id": "a6",
+      "ts": 1800000500,
+      "type": "mesh-approval",
+      "text": "bad hash: a plain line",
+      "tier": "interrupt"
+    },
+    {
+      "id": "a3",
+      "ts": 1800000300,
+      "type": "digest-note",
+      "text": "nightly ok",
+      "tier": "digest"
+    },
+    {
+      "id": "a1",
+      "ts": 1800000100,
+      "type": "mesh-approval",
+      "text": "run a command",
+      "tier": "interrupt",
+      "thread": "issue-7",
+      "approval": {
+        "id": "ap_01",
+        "hash": "abababababababababababababababababababababababababababababababab",
+        "tool": "Bash",
+        "call": "npm test"
+      }
+    },
+    {
+      "id": "a5",
+      "ts": 1800000050,
+      "type": "old-style",
+      "text": "no tier: an interrupt",
+      "tier": "interrupt"
+    }
+  ],
+  "pulses": {
+    "in": {
+      "backup": {
+        "last": 1800000000,
+        "every": 3600,
+        "ok": true
+      },
+      "late": {
+        "last": 1800000000,
+        "every": 600,
+        "ok": true
+      },
+      "broken": {
+        "last": 1800003000,
+        "every": 0,
+        "ok": false,
+        "note": "disk full"
+      },
+      "bad": {
+        "every": 5
+      },
+      "plain": "x"
+    },
+    "now": 1800003000,
+    "parsed": [
+      "backup",
+      "broken",
+      "late"
+    ],
+    "problems": [
+      "broken: failed (disk full)",
+      "late: late"
+    ]
+  }
+}

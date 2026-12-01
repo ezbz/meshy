@@ -1,0 +1,31 @@
+[package]
+name = "meshy"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Encrypted peer-to-peer messaging (Noise) between Claude Code workspaces: sync, ask, get, act"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ezbz/meshy"
+readme = "README.md"
+keywords = ["claude", "agents", "noise", "mesh", "devcontainer"]
+categories = ["command-line-utilities", "network-programming"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+libc = "0.2"
+snow = { version = "0.10", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-sha2", "use-getrandom"] }
+
+[features]
+# Test builds only (tests/e2e-worker.sh): `approve-as` sends an approval the way an approver app does. Never in a release.
+test-client = []
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = true

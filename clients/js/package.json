@@ -1,0 +1,23 @@
+{
+  "name": "meshy-client",
+  "version": "1.0.0",
+  "description": "Client SDK for meshy: encrypted (Noise) requests to meshy daemons from Node.js and Electron apps",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": ["src", "README.md"],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "keywords": ["meshy", "noise", "claude", "agents", "mesh"]
+}
