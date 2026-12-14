@@ -195,16 +195,49 @@ fn default_ask_parallel() -> usize {
 struct ActCfg {
     #[serde(default = "yes")]
     enabled: bool,
-    /// Let skills run through `claude` with write tools and unrestricted Bash. Off by default: read-only.
+    /// Let skills run through `claude` with write tools and unrestricted Bash: `true` (all), or the names of the
+    /// skills that may. Off by default: read-only.
     #[serde(default)]
-    unrestricted_skills: bool,
+    unrestricted_skills: Unrestricted,
     /// Folder `claude` runs in (default /workspaces when it exists, else the home folder).
     cwd: Option<PathBuf>,
+    /// Folders or files a skill may open besides the checkout and its own folder (`~` = home), by skill name.
+    #[serde(default)]
+    roots: HashMap<String, Vec<String>>,
 }
 impl Default for ActCfg {
     fn default() -> Self {
-        ActCfg { enabled: true, unrestricted_skills: false, cwd: None }
+        ActCfg { enabled: true, unrestricted_skills: Unrestricted::default(), cwd: None, roots: HashMap::new() }
     }
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum Unrestricted {
+    All(bool),
+    Only(Vec<String>),
+}
+impl Default for Unrestricted {
+    fn default() -> Self {
+        Unrestricted::All(false)
+    }
+}
+impl Unrestricted {
+    fn allows(&self, skill: &str) -> bool {
+        match self {
+            Unrestricted::All(b) => *b,
+            Unrestricted::Only(names) => names.iter().any(|n| n == skill),
+        }
+    }
+}
+
+/// A skill's folders for the guard: the checkout, its own folder, and its `[act.roots]`.
+fn skill_roots(cfg: &Config, dir: &Path, skill: &str) -> Vec<PathBuf> {
+    let extra = cfg.act.roots.get(skill).into_iter().flatten().map(|p| match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(p),
+    });
+    [dir.to_path_buf(), skills_dir().join(skill)].into_iter().chain(extra).collect()
 }
 fn yes() -> bool {
     true
@@ -1829,7 +1862,7 @@ fn load_skill(cfg: &Config, name: &str) -> Result<Skill, String> {
     if !valid_name(&sk.model) {
         return Err(format!("skill {name}: bad model {:?}", sk.model));
     }
-    if !cfg.act.unrestricted_skills {
+    if !cfg.act.unrestricted_skills.allows(name) {
         let bad: Vec<&String> = sk
             .tools
             .iter()
@@ -1840,7 +1873,7 @@ fn load_skill(cfg: &Config, name: &str) -> Result<Skill, String> {
             .collect();
         if !bad.is_empty() {
             return Err(format!(
-                "skill {name} asks for tools beyond the read-only ceiling: {}; this workspace needs `[act] unrestricted_skills = true` for that",
+                "skill {name} asks for tools beyond the read-only ceiling: {}; this workspace needs `[act] unrestricted_skills = true` (or a list naming it) for that",
                 bad.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }
@@ -1933,8 +1966,8 @@ fn run_action(cfg: &Config, name: &str, args: &[String]) -> Result<(i32, String)
             let dir = checkout_cwd(cfg);
             cmd.current_dir(&dir);
             cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            // Its folders: the checkout, and the skill's own folder (a skill may keep reference files there).
-            let guard = guard_claude(&mut cmd, &[dir.clone(), skills_dir().join(&sk.name)])?;
+            // Its folders: the checkout, the skill's own folder (a skill may keep reference files there), its `[act.roots]`.
+            let guard = guard_claude(&mut cmd, &skill_roots(cfg, &dir, &sk.name))?;
             let res = run_capture(cmd, Duration::from_secs(900), 60_000); // a skill's report can be long
             drop(guard);
             let (code, out) = res?;
@@ -3048,6 +3081,36 @@ description = "current commit, refs and subject"
     write_atomic(&p, t.as_bytes()).map_err(|e| e.to_string())?;
     println!("wrote {} (this workspace is named {})", p.display(), auto_name());
     Ok(())
+}
+
+#[cfg(test)]
+mod act_cfg_tests {
+    use super::*;
+
+    #[test]
+    fn unrestricted_skills_is_a_switch_or_a_list_of_names() {
+        let act = |t: &str| toml::from_str::<ActCfg>(t).unwrap();
+        assert!(!act("").unrestricted_skills.allows("x"), "read-only by default");
+        assert!(act("unrestricted_skills = true").unrestricted_skills.allows("x"));
+        assert!(!act("unrestricted_skills = false").unrestricted_skills.allows("x"));
+        let only = act(r#"unrestricted_skills = ["apply-method"]"#).unrestricted_skills;
+        assert!(only.allows("apply-method") && !only.allows("week-status"));
+    }
+
+    #[test]
+    fn a_skill_gets_only_its_own_extra_roots() {
+        let mut cfg: Config = toml::from_str(r#"seeds = []
+[act.roots]
+apply-method = ["~/.claude/settings.json", "/abs/dir"]"#).unwrap();
+        cfg.me = "me".into();
+        let dir = PathBuf::from("/workspaces/x");
+        let roots = skill_roots(&cfg, &dir, "apply-method");
+        assert_eq!(roots[0], dir);
+        assert_eq!(roots[1], skills_dir().join("apply-method"));
+        assert_eq!(roots[2], home().join(".claude/settings.json"));
+        assert_eq!(roots[3], PathBuf::from("/abs/dir"));
+        assert_eq!(skill_roots(&cfg, &dir, "week-status").len(), 2, "another skill keeps the two defaults");
+    }
 }
 
 #[cfg(test)]

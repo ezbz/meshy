@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`[act] unrestricted_skills` can name skills:** `unrestricted_skills = ["apply-method"]` lets only those skills run
+  with write tools or unrestricted Bash; `true` / `false` work as before. New `[act.roots]`: per skill, the files or
+  folders it may open besides the checkout and its own folder (`~` = home), still under the guard's secret rules.
 - **`meshy audit --since .. [--until ..]`** and the request kind `audit`: the work done in a time window, rolled audit
   files included, without pings, hellos and upkeep. Over the mesh only for a name in `[audit.readers]`, speaking with
   exactly its configured key (that name is then reserved for that key, as an approver's is). New cap: `audit`.
