@@ -144,7 +144,12 @@ file = "/workspaces/my-repo/openapi.yaml"
 [act]
 enabled = true
 # unrestricted_skills = false   # let `act claude <skill>` run skills with write tools / unrestricted Bash
+# unrestricted_skills = ["apply-method"]   # ...or only the skills named here
 # cwd = "/workspaces/my-repo"
+
+# Files or folders a skill may open besides the checkout and its own folder (`~` = home).
+# [act.roots]
+# apply-method = ["~/.claude/settings.json", "~/.claude/projects/-workspaces-my-repo/memory"]
 
 [actions.restart-dev-server]
 cmd = ["systemctl", "--user", "restart", "dev-server"]
