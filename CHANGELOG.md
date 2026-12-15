@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-15)
 
+- `examples/two-workspaces.sh`: two daemons on loopback in throwaway folders, to try meshy in a couple of seconds.
+- Fixed: on macOS a workspace's default name was `unknown` (no `/etc/hostname`). It is now the host's name, without
+  `.local`.
 - **`[act] unrestricted_skills` can name skills:** `unrestricted_skills = ["apply-method"]` lets only those skills run
   with write tools or unrestricted Bash; `true` / `false` work as before. New `[act.roots]`: per skill, the files or
   folders it may open besides the checkout and its own folder (`~` = home), still under the guard's secret rules.

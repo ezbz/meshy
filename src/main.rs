@@ -138,14 +138,25 @@ fn sanitize_name(s: &str) -> String {
     clip(t.trim_matches('-'), 64)
 }
 
-/// This container's name: its hostname.
+/// This container's name: its hostname (macOS has neither file: there, gethostname without ".local").
 fn auto_name() -> String {
     ["/proc/sys/kernel/hostname", "/etc/hostname"]
         .iter()
         .filter_map(|p| fs::read_to_string(p).ok())
-        .map(|h| sanitize_name(&h))
+        .chain(sys_hostname())
+        .map(|h| sanitize_name(h.trim().trim_end_matches(".local")))
         .find(|h| !h.is_empty())
         .unwrap_or_else(|| "unknown".into())
+}
+
+fn sys_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length; the result is cut at the first NUL.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..end].to_vec()).ok()
 }
 
 fn default_listen() -> String {
