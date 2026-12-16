@@ -676,6 +676,10 @@ pub struct RunCtx {
     /// roots, and leaves every other call to the run's own tool list. There is no approval and no thread.
     #[serde(default)]
     pub guard: bool,
+    /// A guarded Codex run: shell commands pass only if they are plain reads (`codex_read_refusal`), and every
+    /// other tool is refused (Codex has no separate read tools).
+    #[serde(default)]
+    pub codex: bool,
 }
 
 pub fn run_ctx_path(run: &str) -> PathBuf {
@@ -699,6 +703,20 @@ pub fn hook(cfg: &crate::Config, run: &str, stdin: &str) -> String {
     let input = &ev["tool_input"];
     let session = ev["session_id"].as_str().unwrap_or("");
     let short_call = crate::clip(&format!("{tool} {}", input.get("command").or(input.get("file_path")).map(|v| v.to_string()).unwrap_or_default()), 200);
+    if ctx.guard && ctx.codex {
+        let why = match tool {
+            "Bash" => codex_read_refusal(input["command"].as_str().unwrap_or(""), &ctx.roots),
+            "update_plan" => None,
+            _ => Some(format!("{tool}: only shell read commands in this run")),
+        };
+        return match why {
+            Some(why) => {
+                crate::audit("hook_never", json!({"run": run, "tool": tool, "why": why, "call": short_call, "engine": "codex"}));
+                decision("deny", &format!("{why}. Refused: this run may only read files inside its checkout."))
+            }
+            None => String::new(),
+        };
+    }
     if ctx.guard {
         return match secret_refusal(tool, input, &ctx.roots) {
             Some(why) => {

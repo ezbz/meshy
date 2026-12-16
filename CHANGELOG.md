@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Codex workspaces.** A Codex chat shows the inbox through Codex's hooks (see "Codex workspaces" in the README),
+  and with `engine = "codex"` a workspace answers `ask` with a read-only `codex exec` run under meshy's hook, which
+  lets through only plain read commands inside the checkout. `ping` replies and `ask` answers carry the engine.
+  `act claude` and the worker still need `engine = "claude"`.
+
 ## 1.1.0 (2026-12-15)
 
 - `examples/two-workspaces.sh`: two daemons on loopback in throwaway folders, to try meshy in a couple of seconds.

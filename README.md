@@ -150,6 +150,15 @@ hooks = [{ type = "command", command = "command -v meshy >/dev/null && meshy inb
 Codex runs a new or changed hook only after you trust it: open `/hooks` in a Codex chat once. `sync`, `get` and the
 actions work on a Codex workspace as on any other.
 
+With `engine = "codex"` in its config, the workspace also answers `ask` with a headless `codex exec` run. That run
+has Codex's read-only sandbox (no writes, no network), none of your Codex config (so none of your MCP servers) and
+no Codex apps. Codex reads files through its shell, so meshy's `PreToolUse` hook lets through only plain read
+commands (`cat`, `head`, `sed -n`, `rg`, `ls`, `find` without actions, `git log/show/diff/grep`, ...) with every
+path inside the checkout and no secret named; it refuses expansions, redirections, wildcards the shell would
+expand, recursive `grep` and `rg --hidden`, and every other tool. An answer holding a secret value is withheld, as
+with Claude. `[ask] model` is passed to Codex unless it is a Claude model name. `act claude` and the worker still
+need `engine = "claude"`.
+
 ## Configuration
 
 `~/.config/meshy/config.toml` (override the folder with `MESHY_CONFIG_DIR`; state lives in

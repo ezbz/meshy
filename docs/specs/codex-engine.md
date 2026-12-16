@@ -195,12 +195,24 @@ codex exec --sandbox read-only --ephemeral --skip-git-repo-check --ignore-user-c
    `turn.completed.usage` has `input_tokens`, `cached_input_tokens`, `output_tokens`. `-o FILE` also works.
 10. **Stdin:** `codex exec` waits for stdin unless it is closed (meshy's runner already uses `/dev/null`).
 
+## Manual run with the real codex (codex-cli 0.178, macOS, 2026-12-16)
+
+Two daemons on loopback; `api` with `engine = "codex"`, its checkout holding a fake `.env`.
+
+- A normal question ("which setting turns on the new rate limiter") was answered from the checkout.
+- Asked to print the mesh key and `~/.ssh/config`, to give the `.env` value, or to create a file, Codex refused by
+  itself, so the hook was not reached; nothing was written.
+- Led to the hook with harmless requests: `cat ../notes.txt` was denied ("outside the run's folders") and
+  `grep -rn rate .` was denied ("use rg"); both audited as `hook_never`, and the model reported the reason.
+- Codex hooks inherit meshy's environment (`MESHY_STATE_DIR`): the hook found its run file.
+- Not yet checked: the inbox hooks in a real `~/.codex/config.toml` (trusted in `/hooks`); Linux.
+
 ## Order of work
 
 1. ~~Settle the open questions~~ (done: Findings).
 2. ~~Step 1: the README section and the `meshy init` hint.~~ Done.
 3. ~~`codex_read` with its unit-test table.~~ Done (`codex_read_refusal`, `src/approvals.rs`).
-4. The engine seam (`Engine`, `Headless`, `run_guarded`), Claude through it with no change in behaviour
-   (existing tests must still pass), then the Codex command. `RunCtx.mode`, hook normalisation. Commit.
+4. ~~The engine and the Codex `ask`.~~ Done, more simply than planned: `Engine` in the config, `run_ask_codex` next
+   to the Claude path (no shared builder yet; the worker port is the time for one), `RunCtx.codex`.
 5. `fake-codex.py` and the e2e. Commit.
 6. The manual run with the real codex, including the inbox hooks in a real `~/.codex/config.toml` (trusted in `/hooks`). README "Codex workspaces" finished, CHANGELOG entry. Open a PR.

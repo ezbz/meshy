@@ -542,6 +542,7 @@ pub fn run_batch(cfg: &Config, send: Send, batch: &[Event]) -> Result<bool, Stri
         allowed,
         roots: vec![fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone())],
         guard: false,
+        codex: false,
     })?;
     let settings = json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command(&run)}]}]}});
     let mut cmd = Command::new(claude_bin());
