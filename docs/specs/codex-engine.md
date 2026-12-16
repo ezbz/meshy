@@ -214,5 +214,5 @@ Two daemons on loopback; `api` with `engine = "codex"`, its checkout holding a f
 3. ~~`codex_read` with its unit-test table.~~ Done (`codex_read_refusal`, `src/approvals.rs`).
 4. ~~The engine and the Codex `ask`.~~ Done, more simply than planned: `Engine` in the config, `run_ask_codex` next
    to the Claude path (no shared builder yet; the worker port is the time for one), `RunCtx.codex`.
-5. `fake-codex.py` and the e2e. Commit.
+5. ~~`fake-codex.py` and the e2e.~~ Done: `tests/e2e-codex.sh`, 29 checks, in CI.
 6. The manual run with the real codex, including the inbox hooks in a real `~/.codex/config.toml` (trusted in `/hooks`). README "Codex workspaces" finished, CHANGELOG entry. Open a PR.

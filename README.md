@@ -380,6 +380,7 @@ cargo test --release     # wire, worker queue, approvals and the hook's rules, t
 tests/e2e.sh             # daemons on loopback, impersonation, a wrong shared key, floods, caps; ~1 min
 tests/e2e-clients.sh     # callers that never listen
 tests/e2e-worker.sh      # the worker, hook, approvals, timers, budgets, watcher (tests/fake-claude.py stands in for claude)
+tests/e2e-codex.sh       # ask on a codex workspace: the hook's read list, secrets, how codex is run (tests/fake-codex.py)
 tests/e2e-sdks.sh        # the client SDKs (clients/) against a real daemon
 ```
 
