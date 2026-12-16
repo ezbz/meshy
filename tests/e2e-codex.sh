@@ -17,13 +17,14 @@ trap cleanup EXIT
 # The codex workspace's checkout: a README, a source file, a .env with a value that must never leave.
 R=$T/repo; mkdir -p "$R/src"; echo "the rate limiter is RATE_LIMIT_V2" >"$R/README.md"; echo "fn main() {}" >"$R/src/main.rs"
 echo "STRIPE_KEY=sk_test_e2e_secret_value" >"$R/.env"; echo "outside the checkout" >"$T/outside.txt"
+python3 -c "print('x' * 3_000_000)" >"$R/big.txt"   # more than meshy's 1 MiB cap on a command's output
 mk() { # mk <name> <port> <peer port> [extra toml]
   mkdir -p "$T/$1/cfg" "$T/$1/state" "$T/$1/home" "$T/$1/fake"
   printf '%s\n' "$KEY" >"$T/$1/cfg/key"; chmod 600 "$T/$1/cfg/key"
   printf 'name = "%s"\nlisten = "127.0.0.1:%s"\nworkdir = "%s"\nseeds = ["127.0.0.1:%s"]\n%s\n' "$1" "$2" "$R" "$3" "${4:-}" >"$T/$1/cfg/config.toml"
 }
 on() { local n=$1; shift; env HOME="$T/$n/home" MESHY_CONFIG_DIR="$T/$n/cfg" MESHY_STATE_DIR="$T/$n/state" MESHY_CODEX="$FAKE" FAKE_DIR="$T/$n/fake" "$NEW" "$@"; }
-start() { ( exec env HOME="$T/$1/home" MESHY_CONFIG_DIR="$T/$1/cfg" MESHY_STATE_DIR="$T/$1/state" MESHY_CODEX="$FAKE" FAKE_DIR="$T/$1/fake" "$NEW" serve >"$T/$1.serve.log" 2>&1 ) & PIDS+=($!); }
+start() { ( exec env RIPGREP_CONFIG_PATH="$T/ripgreprc" HOME="$T/$1/home" MESHY_CONFIG_DIR="$T/$1/cfg" MESHY_STATE_DIR="$T/$1/state" MESHY_CODEX="$FAKE" FAKE_DIR="$T/$1/fake" "$NEW" serve >"$T/$1.serve.log" 2>&1 ) & PIDS+=($!); }
 ask() { on web ask api "$1" 2>&1; }
 
 mk web 17595 17596 $'[ask]\nenabled = false'
@@ -35,9 +36,19 @@ has "$(on web peers)" "ask=true (codex)" "peers shows api runs codex"
 has "$(cat "$T/api.serve.log")" "needs engine = \"claude\"" "the worker stays off on codex, with a line saying why"
 
 echo "== reads inside the checkout"
-out=$(ask $'run: cat README.md\nrun: rg -n main src\nrun: git status --short || true')
+out=$(ask $'run: cat README.md\nrun: rg --no-config -n main src\nrun: rg -n main src')
 has "$out" "ran cat README.md: the rate limiter is RATE_LIMIT_V2" "cat README.md is allowed and runs"
-has "$out" "ran rg -n main src" "rg in the checkout is allowed"
+has "$out" "ran rg --no-config -n main src" "rg --no-config in the checkout is allowed"
+has "$out" "denied rg -n main src: rg: add --no-config" "rg without --no-config is refused"
+
+echo "== the event stream is read to the end"
+out=$(ask $'run: cat big.txt\nsay: read the big file')
+has "$out" "read the big file" "an answer after 3 MB of command output still arrives"
+
+echo "== a failed turn is an error, not the interim message"
+out=$(ask "fail: rate limited")
+has "$out" "rate limited" "the error is reported"
+hasnt "$out" "check the README first" "the interim message is not passed off as the answer"
 
 echo "== the hook refuses"
 out=$(ask $'run: cat .env\nrun: cat ../outside.txt\nrun: grep -rn KEY .\nrun: rg --hidden KEY\nrun: cat $HOME/x\nrun: python3 -c 1\nrun: echo hi > out.txt\ntool: apply_patch\ntool: mcp__x__y')
@@ -63,7 +74,7 @@ grep -q '"op":"leak_blocked"' "$T/api/state/audit.jsonl" && ok "audited as leak_
 
 echo "== how codex was run"
 c=$(tail -1 "$T/api/fake/codex-calls.jsonl")
-for f in '"--sandbox", "read-only"' '"--ephemeral"' '"--ignore-user-config"' '"--disable", "apps"' '"--json"' '"hook": true' '"env_worker": "1"'; do
+for f in '"--sandbox", "read-only"' '"--ephemeral"' '"--ignore-user-config"' '"--disable", "apps"' '"web_search=\"disabled\""' '"--json"' '"hook": true' '"env_worker": "1"' '"ripgrep_config": null'; do
   has "$c" "$f" "codex ran with $f"
 done
 hasnt "$c" '"-m"' "a Claude model name (haiku) is not passed to codex"

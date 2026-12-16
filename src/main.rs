@@ -1659,8 +1659,8 @@ fn toml_str(s: &str) -> String {
 /// commands only from the read list (`approvals::codex_read_refusal`), every other tool refused.
 fn run_ask_codex(cfg: &Config, from: &str, q: &str) -> Result<String, String> {
     let a = &cfg.ask;
-    let prompt = ask_prompt(cfg, from, q, " Read with plain shell commands only: cat, head, sed -n, rg, ls, find, \
-        git log/show/diff/grep; other commands are refused. Do not search hidden or ignored files.");
+    let prompt = ask_prompt(cfg, from, q, " Read with plain shell commands only: cat, head, sed -n, rg --no-config, ls, \
+        find, git log/show/diff/grep; other commands are refused. Do not search hidden or ignored files.");
     let dir = cfg.workdir.clone().unwrap_or_else(|| checkout_cwd(cfg));
     let run = new_id();
     let roots = vec![fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())];
@@ -1670,17 +1670,40 @@ fn run_ask_codex(cfg: &Config, from: &str, q: &str) -> Result<String, String> {
     let mut cmd = Command::new(codex_bin());
     cmd.arg("exec")
         .args(["--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config"])
-        .args(["--disable", "apps", "--dangerously-bypass-hook-trust", "--json", "--color", "never"])
+        .args(["--disable", "apps", "-c", "web_search=\"disabled\"", "--dangerously-bypass-hook-trust", "--json", "--color", "never"])
         .arg("-C")
         .arg(&dir)
         .args(["-c", &hook]);
     if let Some(m) = codex_model(&a.model) {
         cmd.args(["-m", m]);
     }
+    // A ripgrep or grep config from the environment could turn on what the hook refuses (hidden files, links).
+    cmd.env_remove("RIPGREP_CONFIG_PATH").env_remove("GREP_OPTIONS");
     cmd.arg(&prompt).current_dir(&dir).env("MESHY_WORKER", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = run_with_timeout(cmd, Duration::from_secs(a.timeout_secs));
+    // The event stream repeats every command's output: read all of it, keep only messages and errors.
+    let res = run_reading(cmd, Duration::from_secs(a.timeout_secs), |stdout| {
+        use std::io::BufRead;
+        let mut kept = Vec::new();
+        for line in std::io::BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+            let l = String::from_utf8_lossy(&line);
+            let wanted = l.contains("\"agent_message\"") || l.contains("\"turn.failed\"") || l.starts_with("{\"type\":\"error\"");
+            if wanted && kept.len() + line.len() < MAX_DATA {
+                kept.extend_from_slice(&line);
+                kept.push(b'\n');
+            }
+        }
+        kept
+    });
     drop(guard);
-    withhold_secrets("ask", from, &dir, clip(codex_answer(&out?)?.trim(), 8000))
+    let (status, out, err) = res?;
+    let answer = match codex_answer(&out) {
+        Ok(a) if status.success() => a,
+        // A failed turn exits non-zero: its own error says more than the exit status.
+        Err(e) if e != "codex: no answer" => return Err(e),
+        _ if status.success() => return Err("codex: no answer".into()),
+        _ => return Err(format!("codex exited with {status}: {}", clip(err.trim(), 300))),
+    };
+    withhold_secrets("ask", from, &dir, clip(answer.trim(), 8000))
 }
 
 /// The final answer in `codex exec --json` output: the last `agent_message` (the one marked `final_answer` if any),
@@ -1696,13 +1719,21 @@ fn codex_answer(jsonl: &str) -> Result<String, String> {
                     fin = Some(t.clone());
                 }
                 last = Some(t);
+                err = None; // a message after an error: the turn went on
             }
             (Some("turn.failed"), _) => err = ev["error"]["message"].as_str().map(String::from).or(Some("the turn failed".into())),
             (Some("error"), _) => err = ev["message"].as_str().map(String::from),
             _ => {}
         }
     }
-    fin.or(last).ok_or_else(|| format!("codex: {}", clip(&err.unwrap_or_else(|| "no answer".into()), 300)))
+    // A final answer stands. Otherwise an error after the last message ends the turn: the messages before it were
+    // interim commentary, not an answer.
+    match (fin, err, last) {
+        (Some(f), _, _) => Ok(f),
+        (None, Some(e), _) => Err(format!("codex: {}", clip(&e, 300))),
+        (None, None, Some(l)) => Ok(l),
+        (None, None, None) => Err("codex: no answer".into()),
+    }
 }
 
 /// A run's context file for the hook, removed when the run ends.
@@ -1736,15 +1767,28 @@ fn withhold_secrets(kind: &str, from: &str, dir: &Path, out: String) -> Result<S
     Ok(out)
 }
 
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, String> {
-    let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let out_t = thread::spawn(move || {
+fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<String, String> {
+    let (status, out, err) = run_reading(cmd, timeout, |mut stdout| {
         let mut b = Vec::new();
         let _ = (&mut stdout).take(MAX_DATA as u64 + 1).read_to_end(&mut b);
         b
-    });
+    })?;
+    if !status.success() {
+        return Err(format!("exit {status}: {}", clip(err.trim(), 500)));
+    }
+    Ok(out)
+}
+
+/// Run with a deadline; `read` decides what of stdout to keep (it should read to the end: a pipe left full blocks
+/// the child). The exit status, the kept stdout and up to 64 KiB of stderr; Err only if it did not start or ran late.
+fn run_reading<F>(mut cmd: Command, timeout: Duration, read: F) -> Result<(std::process::ExitStatus, String, String), String>
+where
+    F: FnOnce(std::process::ChildStdout) -> Vec<u8> + Send + 'static,
+{
+    let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out_t = thread::spawn(move || read(stdout));
     let err_t = thread::spawn(move || {
         let mut b = Vec::new();
         let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut b);
@@ -1765,10 +1809,7 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, Strin
     };
     let out = out_t.join().unwrap_or_default();
     let err = err_t.join().unwrap_or_default();
-    if !status.success() {
-        return Err(format!("exit {status}: {}", clip(String::from_utf8_lossy(&err).trim(), 500)));
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((status, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
 }
 
 #[derive(Deserialize)]
@@ -3217,6 +3258,19 @@ fn on_path(name: &str) -> bool {
 #[cfg(test)]
 mod act_cfg_tests {
     use super::*;
+
+    #[test]
+    fn codex_answer_takes_the_final_answer_and_reports_a_failed_turn() {
+        let msg = |t: &str, fin: bool| json!({"type": "item.completed", "item": {"type": "agent_message", "text": t, "phase": if fin { "final_answer" } else { "commentary" }}}).to_string();
+        let failed = json!({"type": "turn.failed", "error": {"message": "rate limited"}}).to_string();
+        let join = |l: &[String]| l.join("\n");
+        assert_eq!(codex_answer(&join(&[msg("looking", false), msg("RATE_LIMIT_V2", true)])), Ok("RATE_LIMIT_V2".into()));
+        assert_eq!(codex_answer(&join(&[msg("I'll check the README first", false), failed.clone()])), Err("codex: rate limited".into()),
+                   "interim commentary is not an answer");
+        assert_eq!(codex_answer(&join(&[failed.clone(), msg("retried: done", false)])), Ok("retried: done".into()));
+        assert_eq!(codex_answer(&join(&[msg("x", true), failed])), Ok("x".into()), "a final answer stands");
+        assert_eq!(codex_answer(""), Err("codex: no answer".into()));
+    }
 
     #[test]
     fn unrestricted_skills_is_a_switch_or_a_list_of_names() {

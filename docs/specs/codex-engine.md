@@ -207,6 +207,29 @@ Two daemons on loopback; `api` with `engine = "codex"`, its checkout holding a f
 - Codex hooks inherit meshy's environment (`MESHY_STATE_DIR`): the hook found its run file.
 - Not yet checked: the inbox hooks in a real `~/.codex/config.toml` (trusted in `/hooks`); Linux.
 
+## Code review of the first version (2026-12-16)
+
+A review of the merged change (PR #4) found nine problems, all confirmed and fixed in a follow-up:
+
+1. A wildcard outside quotes in grep/rg's pattern position skipped the wildcard check (`rg -v .[de]*` expands to
+   `.env.local`). The wildcard check now comes before the pattern skip.
+2. The pattern was assumed positional unless the flag was exactly `-e`/`-f`: `grep -ex /etc/passwd` and
+   `rg --files ..` slipped a path past the check. Any `-e`/`-f` in a short cluster, `--regexp=`, `--file=`, and
+   `rg --files`/`--type-list` now count, so the next plain word is checked as a path.
+3. `~name`, `~+`, `~-` were joined onto the checkout as relative paths; `path_refusal` now refuses them.
+4. `git grep -O<cmd>` runs a command, and git accepts abbreviated long options (`--out=`, `--ext`); values
+   attached to short flags (`-f/etc/hosts`) were not path-checked. `git_unsafe` refuses `-O*` and any prefix of an
+   unsafe option; attached values are checked like `--x=value`.
+5. `git grep --untracked --no-exclude-standard` searched ignored files: refused (abbreviated too).
+6. `RIPGREP_CONFIG_PATH` could turn on `--hidden`/`--no-ignore`: `rg` needs `--no-config`, and the run drops
+   `RIPGREP_CONFIG_PATH` and `GREP_OPTIONS`.
+7. Codex's web search (`web__run`, on by default in 0.178) bypasses the sandbox and the hook: the run passes
+   `-c web_search="disabled"` (checked: the model then has no web tool).
+8. `--json` stdout repeats every command's output; past 1 MiB meshy stopped reading and the answer was lost. The
+   stream is now read to the end, keeping only messages and errors.
+9. A failed turn returned the last interim message as the answer; it is now an error, with Codex's own message
+   (Codex exits non-zero then, and the runner used to report only the exit status).
+
 ## Order of work
 
 1. ~~Settle the open questions~~ (done: Findings).
