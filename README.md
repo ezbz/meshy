@@ -134,6 +134,31 @@ Show the inbox to Claude Code with a `SessionStart` and a `UserPromptSubmit` hoo
 }
 ```
 
+### Codex workspaces
+
+A workspace whose agent is [Codex CLI](https://github.com/openai/codex) (0.178 or later) shows the inbox the same
+way, with hooks in `~/.codex/config.toml`:
+
+```toml
+[[hooks.SessionStart]]
+hooks = [{ type = "command", command = "command -v meshy >/dev/null && meshy inbox --hook 2>/dev/null || true" }]
+
+[[hooks.UserPromptSubmit]]
+hooks = [{ type = "command", command = "command -v meshy >/dev/null && meshy inbox --hook 2>/dev/null || true" }]
+```
+
+Codex runs a new or changed hook only after you trust it: open `/hooks` in a Codex chat once. `sync`, `get` and the
+actions work on a Codex workspace as on any other.
+
+With `engine = "codex"` in its config, the workspace also answers `ask` with a headless `codex exec` run. That run
+has Codex's read-only sandbox (no writes, no network), none of your Codex config (so none of your MCP servers) and
+no Codex apps. Codex reads files through its shell, so meshy's `PreToolUse` hook lets through only plain read
+commands (`cat`, `head`, `sed -n`, `rg`, `ls`, `find` without actions, `git log/show/diff/grep`, ...) with every
+path inside the checkout and no secret named; it refuses expansions, redirections, wildcards the shell would
+expand, recursive `grep` and `rg --hidden`, and every other tool. An answer holding a secret value is withheld, as
+with Claude. `[ask] model` is passed to Codex unless it is a Claude model name. `act claude` and the worker still
+need `engine = "claude"`.
+
 ## Configuration
 
 `~/.config/meshy/config.toml` (override the folder with `MESHY_CONFIG_DIR`; state lives in
@@ -355,6 +380,7 @@ cargo test --release     # wire, worker queue, approvals and the hook's rules, t
 tests/e2e.sh             # daemons on loopback, impersonation, a wrong shared key, floods, caps; ~1 min
 tests/e2e-clients.sh     # callers that never listen
 tests/e2e-worker.sh      # the worker, hook, approvals, timers, budgets, watcher (tests/fake-claude.py stands in for claude)
+tests/e2e-codex.sh       # ask on a codex workspace: the hook's read list, secrets, how codex is run (tests/fake-codex.py)
 tests/e2e-sdks.sh        # the client SDKs (clients/) against a real daemon
 ```
 

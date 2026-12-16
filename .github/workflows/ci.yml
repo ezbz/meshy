@@ -40,6 +40,7 @@ jobs:
       - run: tests/e2e.sh
       - run: tests/e2e-clients.sh
       - run: tests/e2e-worker.sh
+      - run: tests/e2e-codex.sh
   sdks:
     # The client SDKs: unit tests, then each against a real daemon. macOS has node, swift, a JDK and gradle.
     runs-on: macos-latest
