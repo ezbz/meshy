@@ -155,8 +155,10 @@ has Codex's read-only sandbox (no writes, no network), none of your Codex config
 Codex apps and no web search. Codex reads files through its shell, so meshy's `PreToolUse` hook lets through only
 plain read commands (`cat`, `head`, `sed -n`, `rg --no-config`, `ls`, `find` without actions, `git
 log/show/diff/grep`, ...) with every path inside the checkout and no secret named; it refuses expansions, `~name`,
-redirections, wildcards the shell would expand, recursive `grep`, `rg --hidden`, git options that run programs or
-search ignored files (abbreviated too), and every other tool. An answer holding a secret value is withheld, as
+redirections, wildcards the shell would expand, `grep` (use `rg`), `rg --hidden`, git options that run programs or
+search ignored files (abbreviated too), and every other tool. Git variables that set a diff program, pager or config
+are cleared for the run; your git config files still apply, so a `diff.external` or textconv driver you configured
+runs on `git diff` there as it does for you. An answer holding a secret value is withheld, as
 with Claude. `[ask] model` is passed to Codex unless it is a Claude model name. `act claude` and the worker still
 need `engine = "claude"`.
 

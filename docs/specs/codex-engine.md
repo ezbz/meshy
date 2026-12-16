@@ -230,6 +230,28 @@ A review of the merged change (PR #4) found nine problems, all confirmed and fix
 9. A failed turn returned the last interim message as the answer; it is now an error, with Codex's own message
    (Codex exits non-zero then, and the runner used to report only the exit status).
 
+## Code review of the fixes
+
+A second review, of the fixes above, found seven more:
+
+1. A value attached after other letters of a short cluster (`rg -nf/etc/passwd`) was checked from the second
+   letter (`f/etc/passwd`, inside the checkout). The value is now taken from the first `/`, `.` or `~`.
+2. `git grep -lO<cmd>`: `-O` inside a cluster. Any single-dash git flag holding `O` is refused.
+3. GNU grep takes abbreviated long options (`--reg=. /etc/passwd`, `--recur`), and
+4. the shell Codex runs commands in sources the user's profile, which can export `GREP_OPTIONS` again after meshy
+   dropped it (BSD grep honours it, `-r` included). grep, egrep and fgrep are refused; `rg --no-config` searches
+   (rg takes no abbreviations, and `--no-config` holds whatever the profile exports). sed flags are an allowlist
+   for the same reason (`--in` is GNU sed's `--in-place`): `-n`, `-E`, `--quiet`, `--silent`.
+5. A plain `error` event after the last message (a dropped stream Codex retried) turned a successful run into an
+   error. Only `turn.failed` overrides the last message now; an `error` explains a run with no message.
+6. A wildcard outside quotes as a flag's separate value (`rg -g .*`) was not checked. The wildcard check now runs
+   first, for every word.
+7. Git settings from the environment run programs on plain reads (`GIT_EXTERNAL_DIFF`, `GIT_PAGER`,
+   `GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_COUNT`): the run drops them, and `GIT_DIR`/`GIT_WORK_TREE`. Not covered: the
+   user's own git config files (`diff.external`, textconv drivers, `core.fsmonitor`). Those are programs the user
+   set up, not ones the model picks, and they run under the read-only sandbox; clearing the global config would
+   also drop `safe.directory`, which devcontainers rely on.
+
 ## Order of work
 
 1. ~~Settle the open questions~~ (done: Findings).

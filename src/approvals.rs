@@ -537,8 +537,9 @@ fn shell_words(cmd: &str) -> Result<Vec<Vec<Word>>, String> {
 }
 
 /// Commands a Codex `ask` run may use: they read and print, nothing else.
-const CODEX_READS: [&str; 18] =
-    ["cat", "head", "tail", "wc", "ls", "pwd", "nl", "file", "stat", "tree", "echo", "printf", "true", "grep", "egrep", "fgrep", "rg", "sed"];
+/// No grep: the shell Codex runs a command in sources the user's profile, which can set `GREP_OPTIONS` (BSD grep
+/// honours it, `-r` included) and nothing on grep's command line turns that off. `rg --no-config` searches instead.
+const CODEX_READS: [&str; 15] = ["cat", "head", "tail", "wc", "ls", "pwd", "nl", "file", "stat", "tree", "echo", "printf", "true", "rg", "sed"];
 const GIT_READS: [&str; 9] = ["log", "show", "diff", "status", "grep", "ls-files", "blame", "rev-parse", "branch"];
 /// git flags refused in a Codex read, also abbreviated (git accepts any unambiguous prefix of a long option):
 /// they write, run a program, read outside the checkout, or search ignored files.
@@ -547,7 +548,8 @@ const GIT_UNSAFE: [&str; 9] =
 fn git_unsafe(f: &str) -> bool {
     let name = f.split('=').next().unwrap_or(f);
     if !name.starts_with("--") {
-        return name.starts_with("-O"); // `git grep -O<cmd>` runs it; `-O<file>` reads an order file
+        // `git grep -O<cmd>` runs it, also inside a cluster (`-lO<cmd>`); `-O<file>` reads an order file.
+        return name.len() > 1 && name[1..].contains('O');
     }
     name.len() > 2 && GIT_UNSAFE.iter().any(|u| u.starts_with(name) || name.starts_with(u))
 }
@@ -561,16 +563,16 @@ fn bad_flag(cmd: &str, f: &str) -> bool {
         "rg" => matches!(name, "--pre" | "--pre-glob" | "--search-zip" | "--hostname-bin" | "--follow" | "--hidden" | "--unrestricted")
             || name.starts_with("--no-ignore")
             || short(&['z', 'L', 'u', '.']),
-        "grep" | "egrep" | "fgrep" => matches!(name, "--recursive" | "--dereference-recursive" | "--directories") || short(&['r', 'R', 'S', 'd']),
         "find" => matches!(name, "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fprint0" | "-fprintf" | "-fls" | "-L" | "-follow"),
-        "sed" => name.starts_with("--in-place") || matches!(name, "--file" | "--separate" | "--expression") || short(&['i', 'I', 'f', 's', 'e']),
+        // GNU sed takes abbreviated long options (`--in` is `--in-place`): only these flags, nothing else.
+        "sed" => !matches!(name, "-n" | "-E" | "--quiet" | "--silent"),
         "tree" => short(&['l', 'o']),
         _ => false,
     }
 }
 
-/// grep/rg flags whose next word names files (a glob or a path): checked as such, never taken for the pattern.
-const FILE_VALUE_FLAGS: [&str; 9] = ["-g", "--glob", "--iglob", "--include", "--exclude", "--exclude-dir", "-f", "--file", "--ignore-file"];
+/// rg flags whose next word names files (a glob or a path): checked as such, never taken for the pattern.
+const FILE_VALUE_FLAGS: [&str; 6] = ["-g", "--glob", "--iglob", "-f", "--file", "--ignore-file"];
 
 /// A `sed -n` script that only prints lines: `10p`, `1,40p`, `$p`, `5,$p`, joined by `;`.
 fn sed_print_only(s: &str) -> bool {
@@ -613,21 +615,21 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
             if let Some(f) = args.iter().find(|a| git_unsafe(&a.text)) {
                 return Some(format!("git {sub} {}: writes, runs a program, reads outside the checkout or searches ignored files", f.text));
             }
+        } else if matches!(name, "grep" | "egrep" | "fgrep") {
+            return Some(format!("{name}: use rg --no-config (grep can be set by the environment to read hidden files)"));
         } else if name != "find" && !CODEX_READS.contains(&name) {
             return Some(format!("{name}: not a read command meshy allows here"));
         }
         if let Some(f) = args.iter().find(|a| a.text.starts_with('-') && bad_flag(name, &a.text)) {
-            if matches!(name, "grep" | "egrep" | "fgrep") {
-                return Some(format!("{name} {}: a recursive grep reads hidden and ignored files; use rg, which skips them", f.text));
-            }
             return Some(format!("{name} {}: not in a read-only run (it runs a program, writes, follows links or reads hidden files)", f.text));
         }
         if name == "rg" && !args.iter().any(|a| a.text == "--no-config") {
             return Some("rg: add --no-config (a ripgrep config file could turn on hidden or ignored files)".into());
         }
-        // grep/rg: the first plain word is the pattern (not a path), unless a flag gives it (`-e`, `-f`, also attached
-        // or in a cluster: `-ex`, `-ne x`, `--file=x`) or rg needs none (`--files`, `--type-list`).
-        let grep = matches!(name, "grep" | "egrep" | "fgrep" | "rg");
+        // rg: the first plain word is the pattern (not a path), unless a flag gives it (`-e`, `-f`, also attached or
+        // in a cluster: `-ex`, `-ne x`, `--file=x`) or none is needed (`--files`, `--type-list`). rg takes no
+        // abbreviated long options.
+        let grep = name == "rg";
         let gives_pattern = |t: &str| {
             matches!(t, "--regexp" | "--file" | "--files" | "--type-list")
                 || t.starts_with("--regexp=")
@@ -646,6 +648,10 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
         }
         let mut file_value = false;
         for a in args {
+            // Anywhere, flag values and the pattern's place too: the shell expands a wildcard wherever it stands.
+            if a.glob {
+                return Some(format!("{}: a wildcard outside quotes (the shell would expand it)", a.text));
+            }
             if std::mem::take(&mut file_value) {
                 if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| a.text.to_lowercase().contains(**m)) {
                     return Some(format!("{name}: {} selects secret files ({m})", a.text));
@@ -662,11 +668,12 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
                 continue;
             }
             if let Some(flag) = a.text.strip_prefix('-') {
-                // A flag's own value: `--glob=x`, `--file=x`, or attached to a short flag (`-f/etc/hosts`, `-g*.env`).
-                // Checked like a path when it looks like one.
+                // A flag's own value: `--glob=x`, `--file=x`, or attached to a short flag (`-f/etc/hosts`, `-g.env`),
+                // also after other letters of a cluster (`-nf/etc/hosts`): there the value is taken from its first
+                // `/`, `.` or `~`. Checked like a path when it looks like one.
                 let v = match flag.split_once('=') {
                     Some((_, v)) => v,
-                    None if !flag.starts_with('-') && flag.len() > 1 => &flag[1..],
+                    None if !flag.starts_with('-') && flag.len() > 1 => flag.find(['/', '.', '~']).map_or(&flag[1..], |i| &flag[i..]),
                     None => continue,
                 };
                 if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| v.to_lowercase().contains(**m)) {
@@ -678,10 +685,6 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
                     }
                 }
                 continue;
-            }
-            // Before the pattern skip: the shell expands a wildcard wherever it stands, the pattern's place too.
-            if a.glob {
-                return Some(format!("{}: a wildcard outside quotes (the shell would expand it)", a.text));
             }
             if pattern_left {
                 pattern_left = false;
@@ -820,9 +823,9 @@ mod tests {
         for c in [
             "cat README.md", "cat src/main.rs", "head -n 40 src/main.rs", "tail -5 README.md", "wc -l src/main.rs", "ls", "ls -la src",
             "pwd", "tree src", "nl README.md", "rg --no-config -n \"fn main\" src", "rg --no-config -n 'fn.*main'", "rg --no-config -t rust -m 5 main",
-            "rg --no-config -g '*.rs' main src", "rg --no-config -e main src", "rg --no-config --files src", "grep -n -e main README.md",
+            "rg --no-config -g '*.rs' main src", "rg --no-config -e main src", "rg --no-config --files src", "rg --no-config -n -e main README.md",
             "git log --oneline --stat", "git diff --no-ext-diff HEAD",
-            "grep -n main src/main.rs", "grep -c 'a|b' README.md", "sed -n 1,40p src/main.rs", "sed -n '$p' README.md", "sed -n '5p;10p' README.md",
+            "rg --no-config -nm5 main src", "rg --no-config -c 'a|b' README.md", "sed -n -E 1,40p src/main.rs", "sed -n '$p' README.md", "sed -n '5p;10p' README.md",
             "git log -5 --oneline", "git show HEAD:src/main.rs", "git diff HEAD~1 -- src", "git status --short", "git branch -a", "git grep -n main",
             "git ls-files", "git blame README.md", "find . -name '*.rs'", "find src -type f", "cat README.md | head -3", "ls && cat README.md",
             "echo done", "printf '%s' x",
@@ -860,6 +863,11 @@ mod tests {
             "git grep -Ocat main", "git log --out=f", "git diff --ext", "git show --textc HEAD", "git grep --open=vi x",
             "git diff --no-ind /etc/passwd x", "git grep --untracked --no-exclude-standard TOKEN", "git grep --untr TOKEN",
             "git grep --no-exclude TOKEN", "grep -f/etc/hosts x", "rg --no-config -g*.env KEY", "rg KEY", "rg -n main src",
+            // from the review of the fixes
+            "grep -n main src/main.rs", "egrep x README.md", "fgrep x README.md", "rg --no-config -nf/etc/passwd README.md",
+            "rg --no-config -if../outside.txt README.md", "rg --no-config -nf~/.ssh/config x", "git grep -lO'sh -c id #' main",
+            "git grep -nOcat main", "sed -n --in 1p README.md", "sed -n --e=1p README.md", "sed --quiet --fi=x README.md",
+            "rg --no-config -e KEY -g .*", "rg --no-config -e KEY --glob .*", "rg --no-config -e KEY -f .*",
         ] {
             assert!(codex_read_refusal(c, &roots).is_some(), "should refuse: {c}");
         }

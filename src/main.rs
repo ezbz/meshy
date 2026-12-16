@@ -1677,8 +1677,12 @@ fn run_ask_codex(cfg: &Config, from: &str, q: &str) -> Result<String, String> {
     if let Some(m) = codex_model(&a.model) {
         cmd.args(["-m", m]);
     }
-    // A ripgrep or grep config from the environment could turn on what the hook refuses (hidden files, links).
-    cmd.env_remove("RIPGREP_CONFIG_PATH").env_remove("GREP_OPTIONS");
+    // Settings from the environment that could turn on what the hook refuses: a ripgrep config (hidden files,
+    // links), git's external diff, pager and config given by variables. The user's git config files still apply
+    // (see docs/specs/codex-engine.md).
+    for v in ["RIPGREP_CONFIG_PATH", "GREP_OPTIONS", "GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE"] {
+        cmd.env_remove(v);
+    }
     cmd.arg(&prompt).current_dir(&dir).env("MESHY_WORKER", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // The event stream repeats every command's output: read all of it, keep only messages and errors.
     let res = run_reading(cmd, Duration::from_secs(a.timeout_secs), |stdout| {
@@ -1709,7 +1713,7 @@ fn run_ask_codex(cfg: &Config, from: &str, q: &str) -> Result<String, String> {
 /// The final answer in `codex exec --json` output: the last `agent_message` (the one marked `final_answer` if any),
 /// or the error the turn ended with.
 fn codex_answer(jsonl: &str) -> Result<String, String> {
-    let (mut last, mut fin, mut err) = (None, None, None);
+    let (mut last, mut fin, mut failed, mut err) = (None, None, None, None);
     for ev in jsonl.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         let item = &ev["item"];
         match (ev["type"].as_str(), item["type"].as_str()) {
@@ -1719,20 +1723,22 @@ fn codex_answer(jsonl: &str) -> Result<String, String> {
                     fin = Some(t.clone());
                 }
                 last = Some(t);
-                err = None; // a message after an error: the turn went on
+                failed = None; // a message after a failure: the turn went on
             }
-            (Some("turn.failed"), _) => err = ev["error"]["message"].as_str().map(String::from).or(Some("the turn failed".into())),
+            (Some("turn.failed"), _) => failed = ev["error"]["message"].as_str().map(String::from).or(Some("the turn failed".into())),
             (Some("error"), _) => err = ev["message"].as_str().map(String::from),
             _ => {}
         }
     }
-    // A final answer stands. Otherwise an error after the last message ends the turn: the messages before it were
-    // interim commentary, not an answer.
-    match (fin, err, last) {
-        (Some(f), _, _) => Ok(f),
-        (None, Some(e), _) => Err(format!("codex: {}", clip(&e, 300))),
-        (None, None, Some(l)) => Ok(l),
-        (None, None, None) => Err("codex: no answer".into()),
+    // A final answer stands. A failed turn after the last message ends it: the messages before were interim
+    // commentary, not an answer. A plain `error` event (a dropped stream Codex retried) only explains a run with
+    // no message at all.
+    match (fin, failed, last, err) {
+        (Some(f), _, _, _) => Ok(f),
+        (None, Some(e), _, _) => Err(format!("codex: {}", clip(&e, 300))),
+        (None, None, Some(l), _) => Ok(l),
+        (None, None, None, Some(e)) => Err(format!("codex: {}", clip(&e, 300))),
+        (None, None, None, None) => Err("codex: no answer".into()),
     }
 }
 
@@ -3270,6 +3276,10 @@ mod act_cfg_tests {
         assert_eq!(codex_answer(&join(&[failed.clone(), msg("retried: done", false)])), Ok("retried: done".into()));
         assert_eq!(codex_answer(&join(&[msg("x", true), failed])), Ok("x".into()), "a final answer stands");
         assert_eq!(codex_answer(""), Err("codex: no answer".into()));
+        let error = json!({"type": "error", "message": "stream disconnected, retrying"}).to_string();
+        let untagged = json!({"type": "item.completed", "item": {"type": "agent_message", "text": "the answer"}}).to_string();
+        assert_eq!(codex_answer(&join(&[untagged, error.clone()])), Ok("the answer".into()), "a retried stream error does not drop the answer");
+        assert_eq!(codex_answer(&error), Err("codex: stream disconnected, retrying".into()));
     }
 
     #[test]
