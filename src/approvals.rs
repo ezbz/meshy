@@ -626,8 +626,10 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
                 if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| a.text.to_lowercase().contains(**m)) {
                     return Some(format!("{name}: {} selects secret files ({m})", a.text));
                 }
-                if (a.text.contains('/') || a.text.starts_with('~') || a.text.starts_with("..")) && let Some(why) = path_refusal(&a.text, roots) {
-                    return Some(why);
+                if a.text.contains('/') || a.text.starts_with('~') || a.text.starts_with("..") {
+                    if let Some(why) = path_refusal(&a.text, roots) {
+                        return Some(why);
+                    }
                 }
                 continue;
             }
@@ -641,8 +643,10 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
                 if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| v.to_lowercase().contains(**m)) {
                     return Some(format!("{name} {}: selects secret files ({m})", a.text));
                 }
-                if (v.contains('/') || v.starts_with('.') || v.starts_with('~')) && let Some(why) = path_refusal(v, roots) {
-                    return Some(why);
+                if v.contains('/') || v.starts_with('.') || v.starts_with('~') {
+                    if let Some(why) = path_refusal(v, roots) {
+                        return Some(why);
+                    }
                 }
                 continue;
             }
@@ -655,8 +659,10 @@ pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
             }
             let t = a.text.as_str();
             let exists = roots.first().is_some_and(|r| r.join(t).symlink_metadata().is_ok());
-            if (t.contains('/') || t.starts_with('.') || t.starts_with('~') || exists) && let Some(why) = path_refusal(t, roots) {
-                return Some(why);
+            if t.contains('/') || t.starts_with('.') || t.starts_with('~') || exists {
+                if let Some(why) = path_refusal(t, roots) {
+                    return Some(why);
+                }
             }
         }
     }
