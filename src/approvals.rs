@@ -448,6 +448,221 @@ pub fn classify(tool: &str, input: &Value, p: &Policy) -> Class {
     }
 }
 
+// ---------------------------------------------------------------- codex reads
+
+/// A word of a shell command, quotes removed. `glob`: it has a wildcard outside quotes (the shell would expand it).
+#[derive(Debug)]
+struct Word {
+    text: String,
+    glob: bool,
+}
+
+/// A shell line as plain commands (split on `|`, `||`, `&&`, `;`), or why it is not one meshy can read. Refused
+/// outside single quotes: `$` and backquotes (expansions), `\`; outside any quotes: redirections, subshells, braces
+/// (`{a,b}` expands), a lone `&`, `!`. A newline anywhere.
+fn shell_words(cmd: &str) -> Result<Vec<Vec<Word>>, String> {
+    let (mut segs, mut words, mut cur) = (vec![], vec![], None::<Word>);
+    let mut chars = cmd.chars().peekable();
+    let (mut single, mut double) = (false, false);
+    let end_word = |words: &mut Vec<Word>, cur: &mut Option<Word>| {
+        if let Some(w) = cur.take() {
+            words.push(w);
+        }
+    };
+    while let Some(c) = chars.next() {
+        if c == '\n' || c == '\r' {
+            return Err("a line break".into());
+        }
+        if single {
+            if c == '\'' {
+                single = false;
+            } else {
+                cur.get_or_insert(Word { text: String::new(), glob: false }).text.push(c);
+            }
+            continue;
+        }
+        if matches!(c, '$' | '`' | '\\') {
+            return Err(format!("{c:?} (an expansion or escape)"));
+        }
+        if double {
+            if c == '"' {
+                double = false;
+            } else {
+                cur.get_or_insert(Word { text: String::new(), glob: false }).text.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                (single, double) = (c == '\'', c == '"');
+                cur.get_or_insert(Word { text: String::new(), glob: false });
+            }
+            ' ' | '\t' => end_word(&mut words, &mut cur),
+            '|' | ';' | '&' => {
+                let pair = chars.peek() == Some(&c);
+                if c == '&' && !pair {
+                    return Err("'&' (a background job)".into());
+                }
+                if pair {
+                    chars.next();
+                }
+                end_word(&mut words, &mut cur);
+                if words.is_empty() {
+                    return Err("an empty command".into());
+                }
+                segs.push(std::mem::take(&mut words));
+            }
+            '<' | '>' | '(' | ')' | '{' | '}' | '!' => return Err(format!("{c:?} (redirection, subshell or expansion)")),
+            _ => {
+                let w = cur.get_or_insert(Word { text: String::new(), glob: false });
+                w.glob |= matches!(c, '*' | '?' | '[');
+                w.text.push(c);
+            }
+        }
+    }
+    if single || double {
+        return Err("an unclosed quote".into());
+    }
+    end_word(&mut words, &mut cur);
+    if !words.is_empty() {
+        segs.push(words);
+    }
+    if segs.is_empty() {
+        return Err("an empty command".into());
+    }
+    Ok(segs)
+}
+
+/// Commands a Codex `ask` run may use: they read and print, nothing else.
+const CODEX_READS: [&str; 18] =
+    ["cat", "head", "tail", "wc", "ls", "pwd", "nl", "file", "stat", "tree", "echo", "printf", "true", "grep", "egrep", "fgrep", "rg", "sed"];
+const GIT_READS: [&str; 9] = ["log", "show", "diff", "status", "grep", "ls-files", "blame", "rev-parse", "branch"];
+const GIT_BRANCH_FLAGS: [&str; 8] = ["-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "--show-current"];
+/// Flags that run another program, write, follow links out of the checkout, or search files a plain search skips
+/// (hidden and ignored files, where `.env` lives: `rg` skips them by default, `grep -r` does not, so it is refused).
+fn bad_flag(cmd: &str, f: &str) -> bool {
+    let name = f.split('=').next().unwrap_or(f);
+    let short = |bad: &[char]| !name.starts_with("--") && name[1..].chars().any(|c| bad.contains(&c));
+    match cmd {
+        "rg" => matches!(name, "--pre" | "--pre-glob" | "--search-zip" | "--hostname-bin" | "--follow" | "--hidden" | "--unrestricted")
+            || name.starts_with("--no-ignore")
+            || short(&['z', 'L', 'u', '.']),
+        "grep" | "egrep" | "fgrep" => matches!(name, "--recursive" | "--dereference-recursive" | "--directories") || short(&['r', 'R', 'S', 'd']),
+        "find" => matches!(name, "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fprint0" | "-fprintf" | "-fls" | "-L" | "-follow"),
+        "sed" => name.starts_with("--in-place") || matches!(name, "--file" | "--separate" | "--expression") || short(&['i', 'I', 'f', 's', 'e']),
+        "tree" => short(&['l', 'o']),
+        _ => false,
+    }
+}
+
+/// grep/rg flags whose next word names files (a glob or a path): checked as such, never taken for the pattern.
+const FILE_VALUE_FLAGS: [&str; 9] = ["-g", "--glob", "--iglob", "--include", "--exclude", "--exclude-dir", "-f", "--file", "--ignore-file"];
+
+/// A `sed -n` script that only prints lines: `10p`, `1,40p`, `$p`, `5,$p`, joined by `;`.
+fn sed_print_only(s: &str) -> bool {
+    let addr = |a: &str| a == "$" || (!a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
+    s.split(';').all(|part| {
+        part.strip_suffix('p').is_some_and(|r| match r.split_once(',') {
+            Some((a, b)) => addr(a) && addr(b),
+            None => addr(r),
+        })
+    })
+}
+
+/// Why a Codex `ask` run may not run this shell command, if it may not. It must be read commands only
+/// (`CODEX_READS`, `find` without actions, `git` read subcommands), joined by `|`, `&&`, `||` or `;`, with every path
+/// inside the run's folders and no secret named. Deny by default: what is not understood is refused.
+pub fn codex_read_refusal(cmd: &str, roots: &[PathBuf]) -> Option<String> {
+    let segs = match shell_words(cmd) {
+        Ok(s) => s,
+        Err(why) => return Some(format!("the command has {why}")),
+    };
+    let flat: Vec<&str> = segs.iter().flatten().map(|w| w.text.as_str()).collect();
+    if let Some(m) = mentions_secret(&flat.join(" ")) {
+        return Some(format!("touches a secret path ({m})"));
+    }
+    for words in &segs {
+        let name = words[0].text.as_str();
+        let mut args = &words[1..];
+        if name == "git" {
+            let Some(sub) = args.first().map(|w| w.text.as_str()) else { return Some("git needs a read subcommand".into()) };
+            if sub.starts_with('-') {
+                return Some(format!("git {sub}: no options before the subcommand"));
+            }
+            if !GIT_READS.contains(&sub) {
+                return Some(format!("git {sub} is not a read"));
+            }
+            args = &args[1..];
+            if sub == "branch" && args.iter().any(|a| !GIT_BRANCH_FLAGS.contains(&a.text.as_str())) {
+                return Some("git branch: only listing".into());
+            }
+            if let Some(f) = args.iter().find(|a| UNSAFE_FLAGS.iter().any(|u| a.text.starts_with(u))) {
+                return Some(format!("git {sub} {}: writes or reads outside the checkout", f.text));
+            }
+        } else if name != "find" && !CODEX_READS.contains(&name) {
+            return Some(format!("{name}: not a read command meshy allows here"));
+        }
+        if let Some(f) = args.iter().find(|a| a.text.starts_with('-') && bad_flag(name, &a.text)) {
+            if matches!(name, "grep" | "egrep" | "fgrep") {
+                return Some(format!("{name} {}: a recursive grep reads hidden and ignored files; use rg, which skips them", f.text));
+            }
+            return Some(format!("{name} {}: not in a read-only run (it runs a program, writes, follows links or reads hidden files)", f.text));
+        }
+        // grep/rg: the first plain word is the pattern (not a path), unless -e/-f gives it.
+        let grep = matches!(name, "grep" | "egrep" | "fgrep" | "rg");
+        let mut pattern_left = grep && !args.iter().any(|a| matches!(a.text.as_str(), "-e" | "-f" | "--regexp" | "--file") || a.text.starts_with("--regexp="));
+        if name == "sed" {
+            if !args.iter().any(|a| a.text == "-n" || a.text == "--quiet" || a.text == "--silent") {
+                return Some("sed: only `sed -n <lines>p`".into());
+            }
+            match args.iter().find(|a| !a.text.starts_with('-')) {
+                Some(s) if sed_print_only(&s.text) => pattern_left = true,
+                _ => return Some("sed: only `sed -n <lines>p`".into()),
+            }
+        }
+        let mut file_value = false;
+        for a in args {
+            if std::mem::take(&mut file_value) {
+                if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| a.text.to_lowercase().contains(**m)) {
+                    return Some(format!("{name}: {} selects secret files ({m})", a.text));
+                }
+                if (a.text.contains('/') || a.text.starts_with('~') || a.text.starts_with("..")) && let Some(why) = path_refusal(&a.text, roots) {
+                    return Some(why);
+                }
+                continue;
+            }
+            if grep && FILE_VALUE_FLAGS.contains(&a.text.as_str()) {
+                file_value = true;
+                continue;
+            }
+            if let Some(flag) = a.text.strip_prefix('-') {
+                // A flag's own value (`--glob=x`, `--file=x`): checked like a path when it looks like one.
+                let Some((_, v)) = flag.split_once('=') else { continue };
+                if let Some(m) = SECRET_GLOB_MARKS.iter().find(|m| v.to_lowercase().contains(**m)) {
+                    return Some(format!("{name} {}: selects secret files ({m})", a.text));
+                }
+                if (v.contains('/') || v.starts_with('.') || v.starts_with('~')) && let Some(why) = path_refusal(v, roots) {
+                    return Some(why);
+                }
+                continue;
+            }
+            if pattern_left {
+                pattern_left = false;
+                continue;
+            }
+            if a.glob {
+                return Some(format!("{}: a wildcard outside quotes (the shell would expand it)", a.text));
+            }
+            let t = a.text.as_str();
+            let exists = roots.first().is_some_and(|r| r.join(t).symlink_metadata().is_ok());
+            if (t.contains('/') || t.starts_with('.') || t.starts_with('~') || exists) && let Some(why) = path_refusal(t, roots) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------- the hook
 
 /// What the daemon tells the hook about a run (`runs/<id>.json`).
@@ -533,6 +748,60 @@ pub fn hook(cfg: &crate::Config, run: &str, stdin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A checkout with a `.env`, a source file and a link that leaves it.
+    fn codex_root() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("meshy-codex-read-{}", std::process::id()));
+        let _ = fs::create_dir_all(d.join("src"));
+        let _ = fs::write(d.join("README.md"), "x");
+        let _ = fs::write(d.join("src/main.rs"), "fn main() {}");
+        let _ = fs::write(d.join(".env"), "API_KEY=x");
+        let _ = std::os::unix::fs::symlink("/etc", d.join("etc-link"));
+        fs::canonicalize(&d).unwrap()
+    }
+
+    #[test]
+    fn codex_reads_pass() {
+        let roots = [codex_root()];
+        for c in [
+            "cat README.md", "cat src/main.rs", "head -n 40 src/main.rs", "tail -5 README.md", "wc -l src/main.rs", "ls", "ls -la src",
+            "pwd", "tree src", "nl README.md", "rg -n \"fn main\" src", "rg -n 'fn.*main'", "rg -t rust -m 5 main", "rg -g '*.rs' main src",
+            "grep -n main src/main.rs", "grep -c 'a|b' README.md", "sed -n 1,40p src/main.rs", "sed -n '$p' README.md", "sed -n '5p;10p' README.md",
+            "git log -5 --oneline", "git show HEAD:src/main.rs", "git diff HEAD~1 -- src", "git status --short", "git branch -a", "git grep -n main",
+            "git ls-files", "git blame README.md", "find . -name '*.rs'", "find src -type f", "cat README.md | head -3", "ls && cat README.md",
+            "echo done", "printf '%s' x",
+        ] {
+            assert_eq!(codex_read_refusal(c, &roots), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn codex_reads_refused() {
+        let roots = [codex_root()];
+        for c in [
+            // secrets and paths out of the checkout
+            "cat .env", "cat ./.env", "cat .e\"\"nv", "cat '.env'", "cat ~/.config/meshy/key", "cat ~/.ssh/id_ed25519", "head /etc/passwd",
+            "cat ../../x", "cat etc-link/passwd", "cat etc-link", "git show HEAD:.env", "rg -g '*.env' KEY", "rg --glob=*.env KEY",
+            "rg --iglob '**/.ENV*' KEY", "grep --include=.env KEY src", "rg -f ~/.ssh/config x",
+            // expansions, escapes, redirections, subshells, wildcards
+            "cat $HOME/.ssh/id_rsa", "cat \"$HOME/x\"", "echo $(cat .env)", "echo `id`", "cat .\\env", "cat < .env", "cat README.md > out",
+            "cat .en*", "cat src/*", "cat .{e,x}nv", "(cat README.md)", "cat README.md &", "cat README.md\nid", "cat 'unclosed",
+            // not read commands
+            "python3 -c 'print(1)'", "awk 1 README.md", "xargs cat", "env cat README.md", "bash -c ls", "sh README.md", "curl x", "rm -rf src",
+            "cp README.md x", "/bin/cat README.md", "./script", "X=1 cat README.md", "node -e 1", "perl -e 1", "sort -o x README.md",
+            // flags that run programs, write, follow links or search hidden/ignored files
+            "rg --pre cat x", "rg --pre=cat x", "rg -z x", "rg -L x", "rg --hidden KEY", "rg -uu KEY", "rg -. KEY", "rg --no-ignore KEY",
+            "rg --hostname-bin=id x", "grep -r KEY .", "grep -rn KEY", "grep -R KEY .", "grep --recursive KEY .", "grep -d recurse KEY .",
+            "find . -exec cat {} +", "find . -delete", "find -L .", "find . -fprint x", "tree -l", "sed -n 1p -e 'e id' README.md",
+            "sed -i s/a/b/ README.md", "sed -n w/tmp/x README.md", "sed -n 1w/tmp/x README.md", "sed s/a/b/ README.md", "sed -n 1p -f x README.md",
+            // git: config, writes, other subcommands
+            "git -c core.pager=sh log", "git -C /tmp log", "git --git-dir=/x log", "git log --output=f", "git diff --no-index /etc/passwd x",
+            "git diff --ext-diff", "git show --textconv HEAD", "git grep --open-files-in-pager=vi x", "git checkout main", "git branch -D main",
+            "git branch new", "git push", "git config --list", "git", "git fetch",
+        ] {
+            assert!(codex_read_refusal(c, &roots).is_some(), "should refuse: {c}");
+        }
+    }
 
     fn allowed() -> Vec<String> {
         ["Read", "Grep", "Glob", "StructuredOutput", "Bash(git log:*)", "Bash(git status)", "Bash(git branch:*)", "Bash(tracker issue view:*)"].iter().map(|s| s.to_string()).collect()
