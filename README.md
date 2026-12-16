@@ -134,6 +134,22 @@ Show the inbox to Claude Code with a `SessionStart` and a `UserPromptSubmit` hoo
 }
 ```
 
+### Codex workspaces
+
+A workspace whose agent is [Codex CLI](https://github.com/openai/codex) (0.178 or later) shows the inbox the same
+way, with hooks in `~/.codex/config.toml`:
+
+```toml
+[[hooks.SessionStart]]
+hooks = [{ type = "command", command = "command -v meshy >/dev/null && meshy inbox --hook 2>/dev/null || true" }]
+
+[[hooks.UserPromptSubmit]]
+hooks = [{ type = "command", command = "command -v meshy >/dev/null && meshy inbox --hook 2>/dev/null || true" }]
+```
+
+Codex runs a new or changed hook only after you trust it: open `/hooks` in a Codex chat once. `sync`, `get` and the
+actions work on a Codex workspace as on any other.
+
 ## Configuration
 
 `~/.config/meshy/config.toml` (override the folder with `MESHY_CONFIG_DIR`; state lives in

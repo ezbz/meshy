@@ -3091,7 +3091,18 @@ description = "current commit, refs and subject"
     );
     write_atomic(&p, t.as_bytes()).map_err(|e| e.to_string())?;
     println!("wrote {} (this workspace is named {})", p.display(), auto_name());
+    if on_path("codex") {
+        println!("codex is installed: to show the inbox in its chats, see \"Codex workspaces\" in the README");
+    }
     Ok(())
+}
+
+/// Is `name` an executable in a folder of `PATH`?
+fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|d| fs::metadata(d.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    })
 }
 
 #[cfg(test)]

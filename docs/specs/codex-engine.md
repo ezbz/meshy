@@ -198,9 +198,9 @@ codex exec --sandbox read-only --ephemeral --skip-git-repo-check --ignore-user-c
 ## Order of work
 
 1. ~~Settle the open questions~~ (done: Findings).
-2. Step 1: the README section and the `meshy init` hint. Commit.
+2. ~~Step 1: the README section and the `meshy init` hint.~~ Done.
 3. `codex_read` with its unit-test table. Commit.
 4. The engine seam (`Engine`, `Headless`, `run_guarded`), Claude through it with no change in behaviour
    (existing tests must still pass), then the Codex command. `RunCtx.mode`, hook normalisation. Commit.
 5. `fake-codex.py` and the e2e. Commit.
-6. The manual run with the real codex. README "Codex workspaces" finished, CHANGELOG entry. Open a PR.
+6. The manual run with the real codex, including the inbox hooks in a real `~/.codex/config.toml` (trusted in `/hooks`). README "Codex workspaces" finished, CHANGELOG entry. Open a PR.
