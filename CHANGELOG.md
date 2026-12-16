@@ -6,6 +6,16 @@
   and with `engine = "codex"` a workspace answers `ask` with a read-only `codex exec` run under meshy's hook, which
   lets through only plain read commands inside the checkout. `ping` replies and `ask` answers carry the engine.
   `act claude` and the worker still need `engine = "claude"`.
+- **Codex `ask`, after review:** web search is off in the run (it bypassed the sandbox and the hook); `rg` needs
+  `--no-config` and the run drops `RIPGREP_CONFIG_PATH` and `GREP_OPTIONS`; the read check also refuses a wildcard
+  where the pattern goes, patterns given as `-ex`/`--file=x`/`rg --files` (the next word is a path, and checked),
+  values attached to short flags, `~name` paths, `git grep -O`, abbreviated git options and
+  `--untracked`/`--no-exclude-standard`. Codex's event stream is read to the end (an answer after more than 1 MiB
+  of command output arrived empty), and a failed turn is reported as its error, not as the last interim message.
+  A second review: grep is refused (`rg --no-config` searches; a shell profile can set `GREP_OPTIONS` and GNU grep
+  takes abbreviated options), sed flags are an allowlist, values attached inside a short cluster
+  (`-nf/etc/passwd`) and `git grep -lO<cmd>` are caught, wildcards are refused as flag values too, git's
+  diff/pager/config variables are cleared, and a retried stream error no longer drops a finished answer.
 
 ## 1.1.0 (2026-12-15)
 
